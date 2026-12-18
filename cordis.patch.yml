@@ -1,6 +1,6 @@
 - insert:
     - id: desktop-notify
-      name: dsh-desktop-notify
+      name: "@1cy3ish/dsh-desktop-notify"
       config:
         enabled: true
         notifyCompleted: true

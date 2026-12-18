@@ -1,4 +1,4 @@
-# 桌面通知（dsh-desktop-notify）
+# 桌面通知（@1cy3ish/dsh-desktop-notify）
 
 A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): native Windows toasts when a turn finishes, the agent asks a question, or a tool needs approval — approve or answer directly from the toast, or click it to open the app on that very session.
 
@@ -8,9 +8,15 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 
 ## 安装
 
-1. 把本目录放到任意固定位置（安装后是 `link:` 引用，改代码即时生效）。
-2. 在 DSH 插件页安装该目录，或让 agent 调用 `plugin_manager` 的 `install_bundle`，`target` 填本目录绝对路径。
-3. 安装后插件页会出现「桌面通知」（行 `desktop-notify`），配置项见下表。客户端部分（会话跳转）随安装自动生效。
+从 npm 安装（推荐）：
+
+```powershell
+dsh plugin add @1cy3ish/dsh-desktop-notify@1.3.0
+```
+
+或在 DSH 插件页「添加插件」里填包名 `@1cy3ish/dsh-desktop-notify`。安装后插件页会出现「桌面通知」（行 `desktop-notify`），配置项见下表。
+
+本地开发也可以把本目录放到任意固定位置（安装后是 `link:` 引用，改代码即时生效），再在插件页安装该目录，或让 agent 调用 `plugin_manager` 的 `install_bundle`，`target` 填本目录绝对路径。客户端部分（会话跳转）随安装自动生效。
 
 只支持 Windows 原生 toast；macOS/Linux 仅走系统通知命令，点击跳转逻辑只在 Windows 实现。
 
@@ -125,7 +131,7 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 
    ```powershell
    $env:DSH_NOTIFY_TITLE='测试'; $env:DSH_NOTIFY_BODY='手动验证'
-   $env:DSH_NOTIFY_ICON="$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-desktop-notify\icon.png"
+   $env:DSH_NOTIFY_ICON="$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@1cy3ish\dsh-desktop-notify\icon.png"
    $env:DSH_NOTIFY_APPID='DeepSeek.Harness.Notify'; $env:DSH_NOTIFY_APPNAME='DeepSeek Harness'
-   powershell -NoProfile -STA -File "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-desktop-notify\lib\toast.ps1"
+   powershell -NoProfile -STA -File "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@1cy3ish\dsh-desktop-notify\lib\toast.ps1"
    ```

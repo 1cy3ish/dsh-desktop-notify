@@ -19,7 +19,7 @@
 // is visible, so an idle window does two tiny requests a second apart at worst.
 
 window.__ModuleLoader__.load({
-  id: 'dsh-desktop-notify',
+  id: '@1cy3ish/dsh-desktop-notify',
   factory(require) {
     return {
       inject: ['uiWorkspace', 'sessions', 'uiSession', 'uiSession.sessionStatus'],

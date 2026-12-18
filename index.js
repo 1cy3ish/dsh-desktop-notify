@@ -24,7 +24,7 @@ import { homedir, tmpdir } from 'node:os'
 
 import { createTransport } from './lib/transport.js'
 
-const packageName = 'dsh-desktop-notify'
+const packageName = '@1cy3ish/dsh-desktop-notify'
 const here = dirname(fileURLToPath(import.meta.url))
 const TOAST_SCRIPT = join(here, 'lib', 'toast.ps1')
 const CLICK_SCRIPT = join(here, 'lib', 'onclick.vbs')
