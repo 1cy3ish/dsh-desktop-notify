@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Desktop Notifications",
-    "description": "Raises a Windows notification when a turn finishes, the agent asks you a question, or a tool needs your approval — approve or answer right in the toast, click through to DeepSeek Harness on that session, and see unread sessions as a number badge on the taskbar icon."
+    "description": "Native Windows notifications for DeepSeek Harness on turn completion, errors, questions and approval requests; approve or answer directly in the toast, click through to the session, and see unread sessions as a black-and-white number badge on the taskbar icon."
   }
 }

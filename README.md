@@ -6,6 +6,21 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 
 审批和提问通知还能**直接在通知里处理**：审批点「允许一次 / 拒绝」，提问点对应选项；不用先打开 DSH。点通知正文或「去回复」才会把窗口拉到前台，并把这次请求交回 DSH 自己的应用内卡片。
 
+**主要功能**
+
+- Windows 原生通知：任务完成（带用时和回复摘要）、出错、输出达到上限、提问/计划确认、工具申请权限。
+- 审批和提问**直接在通知里处理**：允许一次 / 拒绝 / 去回复 / 选项按钮，不用先切回窗口。
+- 点通知正文或「去回复」拉起 DSH 并切到对应会话。
+- 任务栏图标上的黑底白字角标按「未处理会话」计数（未读完成回合，或正在等待审批/回答的会话），打开或回答后自动减少；子代理不计入。
+- 原生 toast、自定义应用身份、无控制台闪窗；提示音、摘要、最短通知时长、前台静默、角标和可操作通知超时均可配置。
+
+## 截图
+
+| | |
+| --- | --- |
+| ![审批通知，可直接允许一次、拒绝或去回复](assets/screenshots/01-approval-toast.png) | ![提问通知，选项可一键作答](assets/screenshots/02-question-toast.png) |
+| ![任务栏图标上的黑底白字未处理角标](assets/screenshots/03-taskbar-badge.png) | ![任务完成通知，带用时和回复摘要](assets/screenshots/04-task-done-toast.png) |
+
 ## 安装
 
 从 npm 安装（推荐）：
