@@ -1,6 +1,6 @@
 {
   "name": "@1cy3ish/dsh-desktop-notify",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "type": "module",
   "description": "Native Windows desktop notifications for DeepSeek Harness: approve or answer questions/approvals right in the toast, click through to the session, and see unread sessions as a black-and-white number badge on the taskbar icon.",
   "license": "MIT",
