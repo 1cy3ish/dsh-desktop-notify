@@ -1,6 +1,6 @@
 {
   "name": "dsh-desktop-notify",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "description": "Desktop notifications for DeepSeek Harness: turn finished, question waiting, approval needed — click to open the session.",
@@ -20,6 +20,7 @@
     "client.js",
     "lib/transport.js",
     "lib/toast.ps1",
+    "lib/dismiss-toast.ps1",
     "lib/onclick.vbs",
     "lib/register-appid.ps1",
     "lib/aumid.cs",
@@ -44,5 +45,3 @@
     "manifestVersion": 1
   }
 }
-
-

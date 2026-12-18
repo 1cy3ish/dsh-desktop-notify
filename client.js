@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
         let jumpTimer
         let beaconTimer
         let badgeTimer
-        let lastBadgeCount = -1
+        let lastBadgeKey = null
 
         const take = async () => {
           if (disposed || inflight) return
@@ -65,14 +65,14 @@ window.__ModuleLoader__.load({
 
         const PENDING_KINDS = new Set(['question', 'approval', 'plan-review'])
 
-        const computeBadge = () => {
+        const computeBadgeSessions = () => {
           try {
             const status = ctx.uiSession?.sessionStatus
-            if (!status) return 0
+            if (!status) return []
             const snapshot = status.getSnapshot()
-            if (!snapshot || typeof snapshot[Symbol.iterator] !== 'function') return 0
+            if (!snapshot || typeof snapshot[Symbol.iterator] !== 'function') return []
             const rows = ctx.sessions?.list?.getSnapshot()?.byId ?? {}
-            let count = 0
+            const sessions = []
             for (const [id, state] of snapshot) {
               if (!state) continue
               const row = rows[id]
@@ -83,28 +83,29 @@ window.__ModuleLoader__.load({
               if (row.origin === 'subagent' && parent) continue
               const pending = state.pendingInteraction
                 && PENDING_KINDS.has(state.pendingInteraction.kind)
-              if (state.completionUnread === true || pending) count += 1
+              if (state.completionUnread === true || pending) sessions.push(id)
             }
-            return count
+            return sessions
           } catch {
-            return 0
+            return []
           }
         }
 
         const sendBadge = (force) => {
           if (disposed) return
-          const count = computeBadge()
-          if (!force && count === lastBadgeCount) return
-          lastBadgeCount = count
+          const sessions = computeBadgeSessions()
+          const key = sessions.slice().sort().join('|')
+          if (!force && key === lastBadgeKey) return
+          lastBadgeKey = key
           void fetch('/dsh-desktop-notify/badge', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ count }),
+            body: JSON.stringify({ sessions }),
             keepalive: true,
           }).then((response) => {
-            if (!response.ok) lastBadgeCount = -1
+            if (!response.ok) lastBadgeKey = null
           }).catch(() => {
-            lastBadgeCount = -1
+            lastBadgeKey = null
           })
         }
 

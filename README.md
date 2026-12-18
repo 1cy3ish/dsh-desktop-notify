@@ -1,8 +1,10 @@
 # 桌面通知（dsh-desktop-notify）
 
-A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): native Windows toasts when a turn finishes, the agent asks a question, or a tool needs approval — and clicking the toast opens the app on that very session.
+A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): native Windows toasts when a turn finishes, the agent asks a question, or a tool needs approval — approve or answer directly from the toast, or click it to open the app on that very session.
 
 任务完成、助手向你提问、工具申请权限时，弹一条**系统通知**——和 Codex 一样，人离开窗口也不会漏掉。**点通知上的「打开会话」就能把桌面端拉到前台，并切到对应会话。**
+
+审批和提问通知还能**直接在通知里处理**：审批点「允许一次 / 拒绝」，提问点对应选项；不用先打开 DSH。点通知正文或「去回复」才会把窗口拉到前台，并把这次请求交回 DSH 自己的应用内卡片。
 
 ## 安装
 
@@ -24,6 +26,21 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 
 点通知**正文**和点「打开会话」按钮走的是同一条协议：都会把窗口拉到前台并切到那个会话（`<toast>` 与 `<action>` 两处都声明了 `activationType="protocol"`）。`jumpOnClick: false` 关掉的是跳转，两种点击都退化成只拉窗口。
 
+## 在通知里直接处理（可操作通知）
+
+插件在 `approval/request` 和 `user-questions/request` 两条 waterfall 上用 `prepend: true` 注册了最外层监听，所以在 DSH 把自己的审批/提问卡片推给页面前，插件可以先把请求接过来。
+
+- **审批**：通知按钮是「允许一次」「拒绝」「去回复」。
+  - 点「允许一次」→ 直接返回 `allowed-once`，工具继续执行；
+  - 点「拒绝」→ 直接返回 `rejected`；
+  - 点「去回复」或通知正文 → 关闭通知、拉起 DSH 并跳到对应会话，再调用 `next()`，由 DSH 自己的审批卡片接管。
+- **提问**：单个、单选、有 2–4 个选项的提问，每个选项变成一个按钮，点哪个就返回哪个答案；另有一个「去回复」按钮和正文点击，用来交接给应用内卡片。
+- 多问题、多选、自由输入题干、选项数量不在 2–4 的提问，不做可操作通知：仍然弹普通通知，直接调用 `next()`，由 DSH 的应用内卡片处理。
+- 打开 DSH 窗口**不会**自动把通知变成应用内卡片，也不会自动关闭通知；这是有意不区分窗口是否在前台。要回到应用内处理，就点「去回复」或通知正文。所有按钮只在被点击时生效。
+- 通知默认等待 5 分钟（`actionTimeoutMs`）；超时只关闭通知并把请求交回应用内卡片，**不会自动允许或拒绝**。请求的 `signal` 被取消时也会关闭通知并结束，不留下挂起的审批。
+- 角标仍然按会话数计算：插件的待处理请求会先由宿主自己计入（此时页面还看不见它），交回 DSH 卡片后再由页面接管，取并集，所以不会漏数也不会重复计数。
+- 处理按钮不经过浏览器页面，而是走 `dshnotify:action?...` 协议 → `wscript` + `onclick.vbs` → 带 per-mount 随机 token 的 loopback 路由 `/dsh-desktop-notify/action`。网页拿不到 token，不能替你点审批。
+
 ## 任务栏未处理数字
 
 有未处理消息时，DeepSeek Harness 的任务栏图标右下角会出现一个**黑底白字**的小圆标，显示未处理数量（超过 99 显示 `99+`）；全部处理完后数字消失。
@@ -43,14 +60,14 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 | 一轮以错误结束 | ❌ 出错了 | 模型返回的错误信息 |
 | 一轮撞上长度上限 | ⚠️ 输出达到上限 | 提示可以让它继续 |
 | 助手调用提问工具 | ❓ 需要你回答 / ❓ 计划等待你确认 | 问题原文，多个问题会标出数量 |
-| 工具申请权限 | 🔒 需要你授权 | 工具名 + 申请理由 |
+| 工具申请权限 | 🔒 需要你授权 | 工具名 + 申请理由；可操作通知带允许/拒绝按钮 |
 
 - 只对**根会话**发通知：子代理（subagent）自己的回合不算「你的任务完成」，不会打扰你。
-- 全部信号都取自 **`session/event`**（会话日志的追加事件），插件只旁听，**不会**替你回答、批准或阻塞任何流程：
-  - `turn/end` → 完成 / 出错 / 输出超限；
-  - `tool/call` 叫 `ask_user_question` / `exit_plan_mode` → 提问；DSH 0.3 起 PTC `run_code` 里发起的提问记成 `tool/ptc-dispatch-start`（arguments 是对象），两者都监听。
-  - `approval/asked` → 申请权限。它是审批服务在**做决定之前**写入的审计事件，所以在任何审批策略下都会出现（包括自动拒绝的会话）。
-- 为什么不用 `user-questions/request` 和 `approval/request` 这两个 waterfall：它们按调用方 agent 的作用域派发，插件在根上下文注册的监听器收不到（实测完全静默）。会话日志是同一个事实的可靠来源。
+- **完成 / 出错 / 输出上限**：来自 `session/event` 的 `turn/end`，只对根会话发送，插件只旁听。
+- **审批**：来自 `approval/request` waterfall；被策略直接拒绝（`never`）的请求不会产生审批卡片，因此也不再弹「需要你授权」通知，避免一次点击都做不了的提示。
+- **提问**：来自 `user-questions/request` waterfall；`exit_plan_mode` 等计划确认也走这条（题目带 `plan-review` intent 时标题为「计划等待你确认」）。
+- **PTC 程序化提问兜底**：`run_code` 里发起的 `ask_user_question` 可能不经过提问 waterfall，插件仍监听 `tool/call` / `tool/ptc-dispatch-start`；事件通知会延迟 900ms，若同一会话的 waterfall 已接管就取消，避免双弹。
+- 为什么之前不用这两个 waterfall：它们按调用方 agent 的作用域派发，直接在根上下文注册虽然会被派发到，但排在 DSH 自己 UI 转发层之后就拿不到未作答的请求；现在用 `prepend: true, global: true` 放在最外层。`approval/request` 的监听者也不能抛错或吞掉 `next()`，否则审批会挂起。
 - 通知失败（缺少 PowerShell、系统禁用了通知）只写进日志，绝不影响对话本身。
 
 ## 配置
@@ -74,12 +91,14 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 | `appName` | `DeepSeek Harness` | 通知里显示的应用名 |
 | `quietWhenFocused` | `false` | 打开后窗口在前台时不弹「任务完成」；提问/授权照弹 |
 | `taskbarBadge` | `true` | 在 Windows 任务栏图标上显示未处理消息数字（黑底白字） |
+| `actionable` | `true` | 审批/提问通知里直接操作（Windows） |
+| `actionTimeoutMs` | `300000` | 可操作通知多少毫秒后交回应用内；`0` = 不超时 |
 | `appId` | 空（自动） | Windows AppUserModelID；留空用插件自己的 `DeepSeek.Harness.Notify` |
 | `debugLog` | `true` | 把每次通知写进日记 |
 
 ## 平台实现
 
-- **Windows**：`lib/toast.ps1` 用 WinRT `ToastNotificationManager` 发原生 toast，带应用图标、停留在操作中心里。首次发送时会往
+- **Windows**：`lib/toast.ps1` 用 WinRT `ToastNotificationManager` 发原生 toast，带应用图标、停留在操作中心里；可操作通知通过环境变量里的 base64 JSON 传入多个按钮，`lib/dismiss-toast.ps1` 按 Tag/Group 关闭通知。首次发送时会往
   `HKCU\Software\Classes\AppUserModelId\DeepSeek.Harness.Notify` 写入 `DisplayName` / `IconUri`，让通知显示成「DeepSeek Harness」而不是「Windows PowerShell」。
   `lib/register-appid.ps1` 再往开始菜单放一个 `DeepSeek Harness Notify.lnk`（AUMID 写入 `lib/aumid.cs` 的 IPropertyStore）：**没有这个快捷方式，Windows 会正常显示通知但丢弃点击**。它不会碰桌面端自己的 `DeepSeek Harness.lnk`。
 - **macOS**：`osascript -e 'display notification …'`。
@@ -110,4 +129,3 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
    $env:DSH_NOTIFY_APPID='DeepSeek.Harness.Notify'; $env:DSH_NOTIFY_APPNAME='DeepSeek Harness'
    powershell -NoProfile -STA -File "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\dsh-desktop-notify\lib\toast.ps1"
    ```
-

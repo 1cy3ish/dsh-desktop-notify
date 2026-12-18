@@ -15,6 +15,7 @@
 #   DSH_NOTIFY_GROUP     up to 16 characters; groups related toasts
 #   DSH_NOTIFY_SOUND     "0" raises the toast silently
 #   DSH_NOTIFY_LONG      "1" keeps the toast on screen longer
+#   DSH_NOTIFY_ACTIONS   base64 UTF-8 JSON array of { label, uri } buttons
 #
 # Exit codes: 0 toast shown, 3 toast infrastructure unavailable, 4 bad input.
 
@@ -93,6 +94,25 @@ $long = (Get-EnvText 'DSH_NOTIFY_LONG') -eq '1'
 # scheme. Absent, the toast stays informational.
 $launch = Get-EnvText 'DSH_NOTIFY_LAUNCH'
 $actionLabel = Get-EnvText 'DSH_NOTIFY_ACTION_LABEL'
+$actionsBase64 = Get-EnvText 'DSH_NOTIFY_ACTIONS'
+$actionItems = @()
+if (-not [string]::IsNullOrWhiteSpace($actionsBase64)) {
+    try {
+        $actionsJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($actionsBase64))
+        $parsedActions = $actionsJson | ConvertFrom-Json
+        foreach ($item in @($parsedActions)) {
+            if ($null -eq $item) { continue }
+            $label = Limit-Text ([string]$item.label) 60
+            $uri = [string]$item.uri
+            if ([string]::IsNullOrWhiteSpace($uri)) { continue }
+            $actionItems += [pscustomobject]@{ Label = $label; Uri = $uri }
+            if ($actionItems.Count -ge 5) { break }
+        }
+    } catch {
+        Write-Trace ('bad-actions ' + $_.Exception.Message)
+        $actionItems = @()
+    }
+}
 
 if ([string]::IsNullOrWhiteSpace($appId)) {
     $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
@@ -142,10 +162,19 @@ if (-not [string]::IsNullOrWhiteSpace($launch)) {
     # `activationType` lets a click on the card body itself reach the same handler
     # instead of merely focusing the window.
     $activation = ' activationType="protocol" launch="' + $escapedLaunch + '"'
+}
+if ($actionItems.Count -gt 0) {
+    $buttons = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $actionItems) {
+        $buttons.Add('<action content="' + (ConvertTo-XmlText $item.Label) +
+            '" activationType="protocol" arguments="' + (ConvertTo-XmlText $item.Uri) + '" />')
+    }
+    $actions = '<actions>' + ($buttons -join '') + '</actions>'
+} elseif (-not [string]::IsNullOrWhiteSpace($launch)) {
     $label = '打开会话'
     if (-not [string]::IsNullOrWhiteSpace($actionLabel)) { $label = $actionLabel }
     $actions = '<actions><action content="' + (ConvertTo-XmlText $label) +
-        '" activationType="protocol" arguments="' + $escapedLaunch + '" /></actions>'
+        '" activationType="protocol" arguments="' + (ConvertTo-XmlText $launch) + '" /></actions>'
 }
 
 $xmlText = '<toast duration="' + $duration + '"' + $activation + '><visual><binding template="ToastGeneric">' +

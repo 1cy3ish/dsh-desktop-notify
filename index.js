@@ -41,10 +41,16 @@ const JUMP_ROUTE = '/dsh-desktop-notify/jump'
 const PENDING_ROUTE = '/dsh-desktop-notify/pending'
 const STATE_ROUTE = '/dsh-desktop-notify/state'
 const BADGE_ROUTE = '/dsh-desktop-notify/badge'
+const ACTION_ROUTE = '/dsh-desktop-notify/action'
 /** The plugin's own AppUserModelID; lib/register-appid.ps1 gives it a Start-menu identity. */
 const PLUGIN_AUMID = 'DeepSeek.Harness.Notify'
 /** A pending jump older than this is stale: the user has moved on. */
 const PENDING_TTL_MS = 120_000
+/** Event-based question notifications wait this long so a waterfall toast can replace them. */
+const QUESTION_FALLBACK_DELAY_MS = 900
+/** How long an event notification stays suppressed after the waterfall handled that session. */
+const QUESTION_WATERFALL_SUPPRESS_MS = 15_000
+const MAX_PENDING_ACTIONS = 16
 
 /* ------------------------------------------------------------------ schema -- */
 
@@ -139,6 +145,8 @@ const CONFIG_DEFAULTS = {
   actionLabel: '打开会话',
   quietWhenFocused: false,
   taskbarBadge: true,
+  actionable: true,
+  actionTimeoutMs: 300_000,
   appName: 'DeepSeek Harness',
   appId: '',
   debugLog: true,
@@ -196,6 +204,10 @@ function buildConfig(builder) {
           .description('桌面端窗口在前台时不弹「任务完成」，切到别的窗口或锁屏后照常通知；提问与授权始终通知。'),
         taskbarBadge: builder.boolean().default(true).volatile()
           .description('在 Windows 任务栏的 DeepSeek Harness 图标上显示未处理消息数字（黑底白字）；0 条时隐藏。'),
+        actionable: builder.boolean().default(true).volatile()
+          .description('在系统通知里直接允许/拒绝审批、选择提问选项；关闭后退回普通通知并点击打开会话。'),
+        actionTimeoutMs: builder.number().default(300000).volatile()
+          .description('可操作通知等待多久后交回应用内处理（毫秒；0 表示不超时）。超时只交回，不自动批准或拒绝。'),
         appName: builder.string().default('DeepSeek Harness').volatile()
           .description('通知里显示的应用名。'),
         appId: builder.string().default('').volatile()
@@ -385,6 +397,10 @@ export function apply(ctx, config) {
   const source = { pending: null }
   /** Last focus report from the page: { focused, at }. */
   const clientState = { focused: false, at: 0 }
+  /** Pending approvals/questions currently owned (or handed off) by this plugin. */
+  const pendingActions = new Map()
+  /** Session ids the page counts for the taskbar badge (its own unread/pending truth). */
+  let clientBadgeSessions = new Set()
   /** Last /pending poll from the page. The old client polls only while visible. */
   let lastPollAt = 0
   const clickToken = randomUUID()
@@ -539,11 +555,24 @@ export function apply(ctx, config) {
     }
   }
 
-  const setBadgeCount = (rawCount) => {
-    const value = Number(rawCount)
-    if (!Number.isFinite(value)) return
-    const clamped = Math.max(0, Math.min(9999, Math.trunc(value)))
-    const next = badgeEnabled() ? clamped : 0
+  const pendingActionSessionIds = () => {
+    const sessions = new Set()
+    for (const pending of pendingActions.values()) {
+      if (pending?.sessionId) sessions.add(String(pending.sessionId))
+    }
+    return sessions
+  }
+
+  /**
+   * The badge is the union of two sources:
+   *  - the page's unread / pendingInteraction session ids;
+   *  - requests this plugin took over and did not call `next()` for yet (the page
+   *    cannot see those until they are handed back to the in-app card).
+   */
+  const recomputeBadge = () => {
+    const union = new Set(clientBadgeSessions)
+    for (const id of pendingActionSessionIds()) union.add(id)
+    const next = badgeEnabled() ? Math.min(9999, union.size) : 0
     const now = Date.now()
     if (now - lastBadgeReportLog > 30_000) {
       lastBadgeReportLog = now
@@ -565,6 +594,18 @@ export function apply(ctx, config) {
     }
     const child = ensureBadgeChild()
     if (child) writeBadge(child, next)
+  }
+
+  /** The page reports its session ids; keep only sane strings in the client set. */
+  const setBadgeSessions = (rawSessions) => {
+    if (!Array.isArray(rawSessions)) return
+    const next = new Set()
+    for (const id of rawSessions) {
+      if (typeof id === 'string' && id.length > 0) next.add(id)
+      if (next.size >= 500) break
+    }
+    clientBadgeSessions = next
+    recomputeBadge()
   }
 
   /** The two routes the click handler and the page talk to. */
@@ -637,6 +678,40 @@ export function apply(ctx, config) {
 
       ctx.effect(() => server.register({
         kind: 'exact',
+        path: ACTION_ROUTE,
+        // Same per-mount token as /jump: the wscript handler has no browser cookie.
+        auth: 'anonymous',
+        handler: (request, response) => {
+          try {
+            const url = new URL(request.url ?? ACTION_ROUTE, 'http://127.0.0.1')
+            if (url.searchParams.get('token') !== clickToken) {
+              response.statusCode = 403
+              response.end('forbidden')
+              return
+            }
+            const id = url.searchParams.get('req') ?? ''
+            const choice = url.searchParams.get('choice') ?? ''
+            const sessionId = url.searchParams.get('session') ?? ''
+            if (id === '' || choice === '') {
+              response.statusCode = 400
+              response.end('missing request or choice')
+              return
+            }
+            const result = handleActionRoute({ id, choice, sessionId })
+            response.statusCode = result.status
+            response.setHeader('content-type', 'application/json')
+            response.setHeader('cache-control', 'no-store')
+            response.end(JSON.stringify({ ok: result.ok, error: result.error }))
+          } catch (error) {
+            log(`action-route-failed ${error instanceof Error ? error.message : String(error)}`)
+            response.statusCode = 500
+            response.end('error')
+          }
+        },
+      }))
+
+      ctx.effect(() => server.register({
+        kind: 'exact',
         path: BADGE_ROUTE,
         handler: (request, response) => {
           if (request.method !== 'POST') {
@@ -652,7 +727,12 @@ export function apply(ctx, config) {
           request.on('end', () => {
             try {
               const data = JSON.parse(body)
-              setBadgeCount(data?.count)
+              if (!Array.isArray(data?.sessions)) {
+                response.statusCode = 400
+                response.end('bad request')
+                return
+              }
+              setBadgeSessions(data.sessions)
               response.statusCode = 204
               response.end()
             } catch {
@@ -739,11 +819,13 @@ export function apply(ctx, config) {
     try {
       ensureClickTarget()
       registerJumpRoutes()
-      if (clickTarget !== null && settings.jumpOnClick !== false && payload.sessionId) {
+      if (payload.launch !== undefined) {
+        launch = String(payload.launch)
+      } else if (clickTarget !== null && settings.jumpOnClick !== false && payload.sessionId) {
         launch = `${CLICK_SCHEME}:jump?session=${encodeURIComponent(String(payload.sessionId))}`
       }
     } catch {
-      launch = ''
+      launch = payload.launch !== undefined ? String(payload.launch) : ''
     }
     try {
       transport.send({
@@ -758,10 +840,437 @@ export function apply(ctx, config) {
         long: settings.longToast === true,
         launch,
         actionLabel: settings.actionLabel,
+        actions: Array.isArray(payload.actions) ? payload.actions : [],
       })
       log(`sent kind=${kind} title=${JSON.stringify(title)} body=${JSON.stringify(body.slice(0, 80))}`)
     } catch (error) {
       log(`send-failed kind=${kind} ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /* ------------------------------------------------- actionable notifications -- */
+
+  /** Last time a question request was handled through the waterfall, per session. */
+  const recentWaterfallQuestions = new Map()
+  /** Event-based question notifications waiting to see whether a waterfall takes over. */
+  const questionFallbackTimers = new Map()
+
+  const newActionId = () => {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const id = randomUUID().replace(/-/g, '').slice(0, 16)
+      if (!pendingActions.has(id)) return id
+    }
+    return randomUUID().replace(/-/g, '').slice(0, 16)
+  }
+
+  const actionUri = (id, choice, sessionId) => {
+    let uri = `${CLICK_SCHEME}:action?req=${id}&choice=${choice}`
+    if (sessionId) uri += `&session=${encodeURIComponent(String(sessionId))}`
+    return uri
+  }
+
+  const ensureActionableReady = () => {
+    if (process.platform !== 'win32') return false
+    try {
+      ensureClickTarget()
+      registerJumpRoutes()
+    } catch {
+      return false
+    }
+    return clickTarget !== null && routesRegistered
+  }
+
+  const footerForSession = (session, appName) => {
+    const location = sessionLocation(session)
+    return location ? `${location} · ${appName}` : appName
+  }
+
+  const questionCopy = (questions, isPlanReviewHint = false) => {
+    const first = questions?.[0]
+    const isPlanReview = isPlanReviewHint || first?.intent?.kind === 'plan-review'
+    const isApproval = first?.intent?.kind === 'approval'
+    const bodyParts = []
+    if (first?.question) bodyParts.push(summarize(String(first.question), 200))
+    if (questions.length > 1) bodyParts.push(`（共 ${questions.length} 个问题）`)
+    return {
+      title: isPlanReview ? '❓ 计划等待你确认' : isApproval ? '🔒 需要你确认' : '❓ 需要你回答',
+      body: bodyParts.join(' ') || '助手停下来等你输入了。',
+    }
+  }
+
+  const approvalCopy = (request) => {
+    const toolName = typeof request?.toolName === 'string' && request.toolName ? request.toolName : '工具'
+    let reason = ''
+    if (typeof request?.displayReason === 'object' && request?.displayReason !== null) {
+      reason = request.displayReason.zh ?? request.displayReason.en ?? ''
+    } else if (typeof request?.reason === 'string') {
+      reason = request.reason
+    }
+    reason = summarize(reason, 200)
+    return {
+      title: '🔒 需要你授权',
+      body: reason ? `${toolName}：${reason}` : `工具 ${toolName} 正在等待你的批准。`,
+    }
+  }
+
+  /** Cancel a deferred event-based question toast; the waterfall owns it now. */
+  const rememberWaterfallQuestion = (sessionId) => {
+    if (!sessionId) return
+    const now = Date.now()
+    recentWaterfallQuestions.set(sessionId, now)
+    const timer = questionFallbackTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      questionFallbackTimers.delete(sessionId)
+    }
+    if (recentWaterfallQuestions.size > 500) {
+      for (const [id, at] of recentWaterfallQuestions) {
+        if (now - at > QUESTION_WATERFALL_SUPPRESS_MS) recentWaterfallQuestions.delete(id)
+      }
+    }
+  }
+
+  /**
+   * PTC `run_code` can ask a question without going through the question
+   * waterfall. The tool-dispatch event is the only signal then; wait briefly so a
+   * normal waterfall request can cancel it instead of double-notifying.
+   */
+  const scheduleQuestionFallback = (sessionId, payload) => {
+    if (!sessionId) return
+    const recent = recentWaterfallQuestions.get(sessionId) ?? 0
+    if (Date.now() - recent < QUESTION_WATERFALL_SUPPRESS_MS) return
+    const existing = questionFallbackTimers.get(sessionId)
+    if (existing) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      questionFallbackTimers.delete(sessionId)
+      const settings = readSettings()
+      if (settings.enabled === false || settings.notifyQuestion === false) return
+      if (Date.now() - (recentWaterfallQuestions.get(sessionId) ?? 0) < QUESTION_WATERFALL_SUPPRESS_MS) return
+      send('question', payload)
+    }, QUESTION_FALLBACK_DELAY_MS)
+    timer.unref?.()
+    questionFallbackTimers.set(sessionId, timer)
+  }
+
+  const closePendingToast = (pending) => {
+    if (!pending || pending.toastClosed) return
+    pending.toastClosed = true
+    try {
+      transport.dismiss({
+        appId: pending.appId || resolveAppId(readSettings().appId),
+        tag: pending.tag,
+        group: 'dsh-notify',
+      })
+    } catch (error) {
+      log(`toast-dismiss-failed ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  const settlePendingAction = (pending, outcome = {}) => {
+    if (!pending || pending.settled) return
+    pending.settled = true
+    if (pending.timer) {
+      clearTimeout(pending.timer)
+      pending.timer = null
+    }
+    if (pending.signal && pending.signalListener) {
+      pending.signal.removeEventListener('abort', pending.signalListener)
+      pending.signalListener = null
+    }
+    pendingActions.delete(pending.id)
+    if (!pending.toastClosed) closePendingToast(pending)
+    recomputeBadge()
+    if (outcome.kind === 'error') pending.reject(outcome.error)
+    else pending.resolve(outcome.value)
+  }
+
+  /**
+   * Hand a pending request to DSH's own in-app card: stop owning the decision,
+   * close our toast, and let the remaining waterfall listeners answer it.
+   */
+  const handoffPendingAction = (pending, reason) => {
+    if (!pending || pending.settled || pending.handedOff) return
+    pending.handedOff = true
+    if (pending.timer) {
+      clearTimeout(pending.timer)
+      pending.timer = null
+    }
+    if (!pending.toastClosed) closePendingToast(pending)
+    log(`action-handoff id=${pending.id} kind=${pending.kind} reason=${reason}`)
+    let result
+    try {
+      result = pending.next()
+    } catch (error) {
+      settlePendingAction(pending, { error })
+      return
+    }
+    Promise.resolve(result).then(
+      (value) => settlePendingAction(pending, { value }),
+      (error) => settlePendingAction(pending, { error }),
+    )
+  }
+
+  const handoffAllPendingActions = (reason) => {
+    for (const pending of [...pendingActions.values()]) {
+      if (!pending.settled && !pending.handedOff) handoffPendingAction(pending, reason)
+    }
+  }
+
+  const resolvePendingAction = (pending, choice) => {
+    if (!pending || pending.settled || pending.handedOff) return false
+    if (pending.kind === 'approval') {
+      if (choice === 'allow') {
+        settlePendingAction(pending, { value: 'allowed-once' })
+        return true
+      }
+      if (choice === 'deny') {
+        settlePendingAction(pending, { value: 'rejected' })
+        return true
+      }
+      return false
+    }
+    if (pending.kind === 'question' && choice.startsWith('opt')) {
+      const index = Number(choice.slice(3))
+      if (!Number.isInteger(index) || index < 0 || index >= pending.optionLabels.length) return false
+      settlePendingAction(pending, {
+        value: {
+          answers: [{ id: pending.questionId, selected: [pending.optionLabels[index]] }],
+        },
+      })
+      return true
+    }
+    return false
+  }
+
+  /** Resolve one action-button click or a toast-body "open" from the VBS handler. */
+  const handleActionRoute = ({ id, choice, sessionId }) => {
+    const pending = pendingActions.get(id)
+    if (choice === 'open') {
+      const target = sessionId || pending?.sessionId || ''
+      if (pending && !pending.settled && !pending.handedOff) {
+        if (target) source.pending = { sessionId: target, at: Date.now() }
+        handoffPendingAction(pending, 'open')
+        log(`action-open id=${id} session=${target}`)
+        return { status: 200, ok: true }
+      }
+      if (target) {
+        source.pending = { sessionId: target, at: Date.now() }
+        log(`action-open-stale id=${id} session=${target}`)
+        return { status: 200, ok: true }
+      }
+      return { status: 404, ok: false, error: 'unknown request' }
+    }
+    if (!pending) return { status: 404, ok: false, error: 'unknown request' }
+    if (pending.settled || pending.handedOff) return { status: 409, ok: false, error: 'already handled' }
+    if (resolvePendingAction(pending, choice)) {
+      log(`action-choice id=${id} kind=${pending.kind} choice=${choice}`)
+      return { status: 200, ok: true }
+    }
+    return { status: 400, ok: false, error: 'bad choice' }
+  }
+
+  const writeActionToast = (pending) => {
+    const settings = readSettings()
+    pending.appId = resolveAppId(settings.appId)
+    send(pending.kind, {
+      title: pending.title,
+      body: pending.body,
+      footer: pending.footer,
+      tag: pending.tag,
+      launch: pending.openUri,
+      actions: pending.buttons,
+    })
+  }
+
+  const createPendingAction = ({
+    id,
+    kind,
+    sessionId,
+    title,
+    body,
+    footer,
+    buttons,
+    openUri,
+    next,
+    signal,
+    questionId,
+    optionLabels,
+  }) => {
+    const pending = {
+      id,
+      kind,
+      sessionId,
+      title,
+      body,
+      footer,
+      buttons,
+      openUri,
+      next,
+      signal,
+      questionId,
+      optionLabels,
+      tag: id,
+      appId: '',
+      createdAt: Date.now(),
+      settled: false,
+      handedOff: false,
+      toastClosed: false,
+      timer: null,
+      signalListener: null,
+      resolve: null,
+      reject: null,
+    }
+    const promise = new Promise((resolve, reject) => {
+      pending.resolve = resolve
+      pending.reject = reject
+    })
+    pendingActions.set(id, pending)
+    log(`action-pending id=${id} kind=${kind} session=${sessionId}`)
+    recomputeBadge()
+
+    const settings = readSettings()
+    const timeoutMs = Number(settings.actionTimeoutMs)
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      pending.timer = setTimeout(() => {
+        log(`action-timeout id=${id} kind=${kind}`)
+        handoffPendingAction(pending, 'timeout')
+      }, Math.min(Math.max(timeoutMs, 1000), 24 * 60 * 60 * 1000))
+      pending.timer.unref?.()
+    }
+
+    if (signal) {
+      const onAbort = () => {
+        if (pending.settled) return
+        log(`action-aborted id=${id} kind=${kind}`)
+        if (kind === 'approval') {
+          settlePendingAction(pending, { value: 'cancelled' })
+        } else {
+          const reason = signal.reason instanceof Error ? signal.reason : new Error('question aborted')
+          settlePendingAction(pending, { error: reason })
+        }
+      }
+      pending.signalListener = onAbort
+      if (signal.aborted) onAbort()
+      else signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    if (!pending.settled) writeActionToast(pending)
+    return promise
+  }
+
+  /* -- waterfall handlers: approval / question -------------------------------- */
+
+  /**
+   * approval/request: outermost listener. While we own the request we do not call
+   * `next()`, so DSH's in-app card is not created; an action button settles the
+   * waterfall directly; only an explicit "open"/"去回复" hands off to the card.
+   */
+  const onApprovalRequest = (request, next) => {
+    const settings = readSettings()
+    try {
+      if (settings.enabled === false || settings.notifyApproval === false) return next()
+      const agent = request?.agent
+      const session = agent?.session
+      if (session?.header && !isRootSession(session)) return next()
+      const sessionId = String(agent?.id ?? '')
+      const copy = approvalCopy(request)
+      const footer = footerForSession(session, settings.appName)
+      const canTakeOver =
+        process.platform === 'win32' &&
+        settings.actionable !== false &&
+        sessionId !== '' &&
+        pendingActions.size < MAX_PENDING_ACTIONS &&
+        ensureActionableReady()
+      if (!canTakeOver) {
+        send('approval', { sessionId, title: copy.title, body: copy.body, footer })
+        return next()
+      }
+      if (request?.signal?.aborted) return 'cancelled'
+      const id = newActionId()
+      const buttons = [
+        { label: '允许一次', uri: actionUri(id, 'allow', sessionId) },
+        { label: '拒绝', uri: actionUri(id, 'deny', sessionId) },
+        { label: '去回复', uri: actionUri(id, 'open', sessionId) },
+      ]
+      return createPendingAction({
+        id,
+        kind: 'approval',
+        sessionId,
+        title: copy.title,
+        body: copy.body,
+        footer,
+        buttons,
+        openUri: actionUri(id, 'open', sessionId),
+        next,
+        signal: request?.signal,
+      })
+    } catch (error) {
+      log(`approval-handler-failed ${error instanceof Error ? error.message : String(error)}`)
+      return next()
+    }
+  }
+
+  /**
+   * user-questions/request: outermost listener. Only single, single-select
+   * questions with 2–4 usable options become action buttons; everything else is
+   * notified and handed straight to DSH's in-app card.
+   */
+  const onUserQuestionRequest = (request, next) => {
+    const settings = readSettings()
+    try {
+      if (settings.enabled === false || settings.notifyQuestion === false) return next()
+      const agent = request?.agent
+      const session = agent?.session
+      if (session?.header && !isRootSession(session)) return next()
+      const sessionId = String(agent?.id ?? '')
+      if (request?.signal?.aborted) return next()
+      rememberWaterfallQuestion(sessionId)
+      const questions = Array.isArray(request?.questions) ? request.questions : []
+      const copy = questionCopy(questions)
+      const footer = footerForSession(session, settings.appName)
+      const first = questions[0]
+      const options = Array.isArray(first?.options) ? first.options : []
+      const labels = options.map((option) =>
+        typeof option?.label === 'string' ? option.label.trim() : '')
+      const actionable =
+        process.platform === 'win32' &&
+        settings.actionable !== false &&
+        sessionId !== '' &&
+        questions.length === 1 &&
+        first?.multiSelect !== true &&
+        options.length >= 2 &&
+        options.length <= 4 &&
+        labels.every((label) => label.length > 0) &&
+        new Set(labels).size === labels.length &&
+        pendingActions.size < MAX_PENDING_ACTIONS &&
+        ensureActionableReady()
+      if (!actionable) {
+        send('question', { sessionId, title: copy.title, body: copy.body, footer })
+        return next()
+      }
+      const id = newActionId()
+      const buttons = labels.map((label, index) => ({
+        label: summarize(label, 60),
+        uri: actionUri(id, `opt${index}`, sessionId),
+      }))
+      buttons.push({ label: '去回复', uri: actionUri(id, 'open', sessionId) })
+      return createPendingAction({
+        id,
+        kind: 'question',
+        sessionId,
+        title: copy.title,
+        body: copy.body,
+        footer,
+        buttons,
+        openUri: actionUri(id, 'open', sessionId),
+        next,
+        signal: request?.signal,
+        questionId: String(first?.id ?? first?.questionId ?? 'answer'),
+        optionLabels: labels,
+      })
+    } catch (error) {
+      log(`question-handler-failed ${error instanceof Error ? error.message : String(error)}`)
+      return next()
     }
   }
 
@@ -797,27 +1306,20 @@ export function apply(ctx, config) {
         return
       }
 
-      // A question is one model tool call. `user-questions/request` would be the
-      // direct hook, but it is dispatched under the asking agent's scope, so a
-      // process-wide observer is not admitted; the durable `tool/call` it produces
-      // is, and it names the same questions.
-      // A question can also be dispatched inside PTC `run_code`: that path logs
-      // `tool/ptc-dispatch-start` (with parsed arguments) instead of a top-level
-      // `tool/call`, so both shapes are watched.
+      // Questions are normally handled by the waterfall listener above. This
+      // event is the fallback for a question dispatched inside PTC `run_code`,
+      // which can bypass the waterfall; it is deferred briefly so a normal
+      // waterfall request cancels it instead of producing two notifications.
       if (event?.type === 'tool/call' || event?.type === 'tool/ptc-dispatch-start') {
         const name = event.data?.name
         if (name === 'ask_user_question' || name === 'exit_plan_mode') {
           if (settings.notifyQuestion !== false) {
             const questions = questionsOfArguments(event.data?.arguments)
-            const first = questions[0]
-            const isPlanReview = name === 'exit_plan_mode' || first?.intent?.kind === 'plan-review'
-            const bodyParts = []
-            if (first?.question) bodyParts.push(summarize(String(first.question), 200))
-            if (questions.length > 1) bodyParts.push(`（共 ${questions.length} 个问题）`)
-            send('question', {
+            const copy = questionCopy(questions, name === 'exit_plan_mode')
+            scheduleQuestionFallback(String(session.id), {
               sessionId: String(session.id),
-              title: isPlanReview ? '❓ 计划等待你确认' : '❓ 需要你回答',
-              body: bodyParts.join(' ') || '助手停下来等你输入了。',
+              title: copy.title,
+              body: copy.body,
               footer,
             })
           }
@@ -825,21 +1327,9 @@ export function apply(ctx, config) {
         return
       }
 
-      // Approvals are audit events, appended before the decision is taken, so this
-      // fires under every policy — including a session that auto-rejects.
-      if (event?.type === 'approval/asked') {
-        if (settings.notifyApproval !== false) {
-          const toolName = typeof event.data?.toolName === 'string' ? event.data.toolName : '工具'
-          const reason = summarize(typeof event.data?.reason === 'string' ? event.data.reason : '', 200)
-          send('approval', {
-            sessionId: String(session.id),
-            title: '🔒 需要你授权',
-            body: reason ? `${toolName}：${reason}` : `工具 ${toolName} 正在等待你的批准。`,
-            footer,
-          })
-        }
-        return
-      }
+      // Approvals are notified from the approval/request waterfall instead: a
+      // policy that auto-rejects before the waterfall produces no user-facing
+      // toast, and every real prompt is handled exactly once.
 
       if (event?.type !== 'turn/end') return
 
@@ -896,6 +1386,10 @@ export function apply(ctx, config) {
 
   const disposers = [
     ctx.on('session/event', onSessionEvent, { global: true }),
+    // Outer waterfall listeners: without prepend, DSH's own UI forwarder runs
+    // first and our listener is only reached after the user already answered.
+    ctx.on('approval/request', onApprovalRequest, { prepend: true, global: true }),
+    ctx.on('user-questions/request', onUserQuestionRequest, { prepend: true, global: true }),
   ]
 
   const boot = readSettings()
@@ -905,6 +1399,13 @@ export function apply(ctx, config) {
   )
 
   return () => {
+    // Never leave an approval/question hanging because the plugin is being
+    // disabled or reloaded: hand every still-owned request to DSH's card. This
+    // runs before the listeners are disposed so `next()` still resolves.
+    handoffAllPendingActions('dispose')
+    for (const timer of questionFallbackTimers.values()) clearTimeout(timer)
+    questionFallbackTimers.clear()
+    recentWaterfallQuestions.clear()
     for (const dispose of disposers) {
       try {
         dispose()
@@ -938,13 +1439,3 @@ export function apply(ctx, config) {
     }
   }
 }
-
-
-
-
-
-
-
-
-
-
