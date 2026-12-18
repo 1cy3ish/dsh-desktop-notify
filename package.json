@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "description": "Desktop notifications for DeepSeek Harness: turn finished, question waiting, approval needed — click to open the session.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/1cy3ish/dsh-desktop-notify.git"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -21,7 +26,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.png",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
