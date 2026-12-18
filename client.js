@@ -1,6 +1,6 @@
 // Client half of dsh-desktop-notify.
 //
-// Two jobs, both inside the page because only the page can do them:
+// Three jobs, all inside the page because only the page can do them:
 //
 //  1. JUMP. The host sends the toast; clicking it runs the plugin's `dshnotify:`
 //     handler, which tells the host which session was asked for and brings the
@@ -11,6 +11,10 @@
 //  2. FOCUS BEACON. It reports whether the window is focused, so the host can skip
 //     a "task done" toast for something the user is already looking at.
 //
+//  3. TASKBAR BADGE. It counts root sessions with unread completed turns or a
+//     pending question/approval (the sidebar's own unread signal) and posts that
+//     number to the host, which draws it on the Windows taskbar icon.
+//
 // It renders nothing. The poll is 2.5s and the beacon 10s, both only while the page
 // is visible, so an idle window does two tiny requests a second apart at worst.
 
@@ -18,12 +22,14 @@ window.__ModuleLoader__.load({
   id: 'dsh-desktop-notify',
   factory(require) {
     return {
-      inject: ['uiWorkspace'],
+      inject: ['uiWorkspace', 'sessions', 'uiSession', 'uiSession.sessionStatus'],
       apply(ctx) {
         let disposed = false
         let inflight = false
         let jumpTimer
         let beaconTimer
+        let badgeTimer
+        let lastBadgeCount = -1
 
         const take = async () => {
           if (disposed || inflight) return
@@ -55,19 +61,77 @@ window.__ModuleLoader__.load({
           }).catch(() => {})
         }
 
+        /* ------------------------------------------------------- badge count -- */
+
+        const PENDING_KINDS = new Set(['question', 'approval', 'plan-review'])
+
+        const computeBadge = () => {
+          try {
+            const status = ctx.uiSession?.sessionStatus
+            if (!status) return 0
+            const snapshot = status.getSnapshot()
+            if (!snapshot || typeof snapshot[Symbol.iterator] !== 'function') return 0
+            const rows = ctx.sessions?.list?.getSnapshot()?.byId ?? {}
+            let count = 0
+            for (const [id, state] of snapshot) {
+              if (!state) continue
+              const row = rows[id]
+              // Count sessions the user can see in the sidebar; a subagent's turn
+              // is not an unread message of its own.
+              if (!row) continue
+              const parent = row.parentId ?? row.parentSessionId
+              if (row.origin === 'subagent' && parent) continue
+              const pending = state.pendingInteraction
+                && PENDING_KINDS.has(state.pendingInteraction.kind)
+              if (state.completionUnread === true || pending) count += 1
+            }
+            return count
+          } catch {
+            return 0
+          }
+        }
+
+        const sendBadge = (force) => {
+          if (disposed) return
+          const count = computeBadge()
+          if (!force && count === lastBadgeCount) return
+          lastBadgeCount = count
+          void fetch('/dsh-desktop-notify/badge', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ count }),
+            keepalive: true,
+          }).then((response) => {
+            if (!response.ok) lastBadgeCount = -1
+          }).catch(() => {
+            lastBadgeCount = -1
+          })
+        }
+
+        const scheduleBadge = () => {
+          if (disposed || badgeTimer) return
+          badgeTimer = setTimeout(() => {
+            badgeTimer = undefined
+            sendBadge(false)
+          }, 50)
+        }
+
         // The window regains focus right after the click handler ran, which is the
         // moment a pending jump is waiting.
         const onFocus = () => {
           report()
           void take()
+          scheduleBadge()
         }
         const onBlur = () => {
           report()
+          scheduleBadge()
         }
         const onVisible = () => {
           if (document.visibilityState !== 'visible') return
           report()
           void take()
+          scheduleBadge()
         }
 
         window.addEventListener('focus', onFocus)
@@ -77,9 +141,29 @@ window.__ModuleLoader__.load({
           if (document.visibilityState === 'visible') void take()
         }, 2500)
         beaconTimer = setInterval(() => {
-          if (document.visibilityState === 'visible') report()
+          report()
+          // Badge resumes in the background too: the count must update when a
+          // session finishes while the window is hidden, and a forced resend heals
+          // a helper that exited.
+          sendBadge(true)
+          if (document.visibilityState === 'visible') void take()
         }, 10_000)
+
+        let offStatus = () => {}
+        let offSessions = () => {}
+        try {
+          offStatus = ctx.uiSession.sessionStatus.subscribe(scheduleBadge)
+        } catch {
+          // The reading service is optional; the badge simply stays at 0.
+        }
+        try {
+          offSessions = ctx.sessions.list.subscribe(scheduleBadge)
+        } catch {
+          // Same as above.
+        }
+
         report()
+        sendBadge(true)
 
         ctx.effect(() => () => {
           disposed = true
@@ -88,6 +172,9 @@ window.__ModuleLoader__.load({
           document.removeEventListener('visibilitychange', onVisible)
           clearInterval(jumpTimer)
           clearInterval(beaconTimer)
+          clearTimeout(badgeTimer)
+          try { offStatus() } catch { }
+          try { offSessions() } catch { }
         })
       },
     }

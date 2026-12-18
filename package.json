@@ -1,6 +1,6 @@
 {
   "name": "dsh-desktop-notify",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Desktop notifications for DeepSeek Harness: turn finished, question waiting, approval needed — click to open the session.",
@@ -23,6 +23,8 @@
     "lib/onclick.vbs",
     "lib/register-appid.ps1",
     "lib/aumid.cs",
+    "lib/badge.ps1",
+    "lib/badge.cs",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.png",

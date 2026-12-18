@@ -15,6 +15,7 @@
         jumpOnClick: true
         actionLabel: 打开会话
         quietWhenFocused: false
+        taskbarBadge: true
         appName: DeepSeek Harness
         appId: ''
         debugLog: true

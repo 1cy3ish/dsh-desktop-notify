@@ -24,6 +24,17 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 
 点通知**正文**和点「打开会话」按钮走的是同一条协议：都会把窗口拉到前台并切到那个会话（`<toast>` 与 `<action>` 两处都声明了 `activationType="protocol"`）。`jumpOnClick: false` 关掉的是跳转，两种点击都退化成只拉窗口。
 
+## 任务栏未处理数字
+
+有未处理消息时，DeepSeek Harness 的任务栏图标右下角会出现一个**黑底白字**的小圆标，显示未处理数量（超过 99 显示 `99+`）；全部处理完后数字消失。
+
+计数口径（与侧边栏的未读提示一致）：
+
+- 根会话中有未读的完成回合（`completionUnread`，由 DSH 的 `sessionStatus` 维护，打开该会话即自动标记已读），或
+- 根会话正等待你的交互（提问 / 审批 / 计划确认，`pendingInteraction`）。
+
+每个这样的会话计 1；子代理（subagent）会话不计入。数字由页面侧的 Client 半边计算后发给宿主，宿主通过 `lib/badge.ps1` + `lib/badge.cs` 调 Windows `ITaskbarList3::SetOverlayIcon` 设置；只在有未处理消息时启动该常驻助手进程，归零后退出并清除图标。可在配置里用 `taskbarBadge: false` 关闭。
+
 ## 它监听什么
 
 | 时机 | 通知标题 | 正文 |
@@ -62,6 +73,7 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 | `actionLabel` | `打开会话` | 通知上跳转按钮的文字 |
 | `appName` | `DeepSeek Harness` | 通知里显示的应用名 |
 | `quietWhenFocused` | `false` | 打开后窗口在前台时不弹「任务完成」；提问/授权照弹 |
+| `taskbarBadge` | `true` | 在 Windows 任务栏图标上显示未处理消息数字（黑底白字） |
 | `appId` | 空（自动） | Windows AppUserModelID；留空用插件自己的 `DeepSeek.Harness.Notify` |
 | `debugLog` | `true` | 把每次通知写进日记 |
 

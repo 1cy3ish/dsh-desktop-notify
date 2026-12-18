@@ -14,7 +14,7 @@
  * cannot be raised is swallowed and recorded, never surfaced into the turn.
  */
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -29,6 +29,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const TOAST_SCRIPT = join(here, 'lib', 'toast.ps1')
 const CLICK_SCRIPT = join(here, 'lib', 'onclick.vbs')
 const IDENTITY_SCRIPT = join(here, 'lib', 'register-appid.ps1')
+const BADGE_SCRIPT = join(here, 'lib', 'badge.ps1')
 const ICON_PATH = join(here, 'icon.png')
 const LOG_PATH = join(tmpdir(), 'dsh-desktop-notify.log')
 const LOG_LIMIT_BYTES = 512 * 1024
@@ -39,6 +40,7 @@ const CLICK_SCHEME = 'dshnotify'
 const JUMP_ROUTE = '/dsh-desktop-notify/jump'
 const PENDING_ROUTE = '/dsh-desktop-notify/pending'
 const STATE_ROUTE = '/dsh-desktop-notify/state'
+const BADGE_ROUTE = '/dsh-desktop-notify/badge'
 /** The plugin's own AppUserModelID; lib/register-appid.ps1 gives it a Start-menu identity. */
 const PLUGIN_AUMID = 'DeepSeek.Harness.Notify'
 /** A pending jump older than this is stale: the user has moved on. */
@@ -136,6 +138,7 @@ const CONFIG_DEFAULTS = {
   jumpOnClick: true,
   actionLabel: '打开会话',
   quietWhenFocused: false,
+  taskbarBadge: true,
   appName: 'DeepSeek Harness',
   appId: '',
   debugLog: true,
@@ -191,6 +194,8 @@ function buildConfig(builder) {
           .description('通知上跳转按钮的文字。'),
         quietWhenFocused: builder.boolean().default(false).volatile()
           .description('桌面端窗口在前台时不弹「任务完成」，切到别的窗口或锁屏后照常通知；提问与授权始终通知。'),
+        taskbarBadge: builder.boolean().default(true).volatile()
+          .description('在 Windows 任务栏的 DeepSeek Harness 图标上显示未处理消息数字（黑底白字）；0 条时隐藏。'),
         appName: builder.string().default('DeepSeek Harness').volatile()
           .description('通知里显示的应用名。'),
         appId: builder.string().default('').volatile()
@@ -455,6 +460,113 @@ export function apply(ctx, config) {
       log(`identity-registration-failed ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  /* ------------------------------------------------------- taskbar badge -- */
+
+  /** Last count shown as the taskbar overlay (the page owns the unread truth). */
+  let badgeCount = 0
+  let badgeChild = null
+  let badgeOutput = ''
+  let lastBadgeReportLog = 0
+
+  const badgeEnabled = () => process.platform === 'win32' && readSettings().taskbarBadge !== false
+
+  /**
+   * Stop the helper. `clear` writes 0 first so the overlay disappears; the helper
+   * clears again on EOF if it gets there first.
+   */
+  const stopBadgeChild = (clear) => {
+    const child = badgeChild
+    badgeChild = null
+    if (!child) return
+    try {
+      if (child.stdin && !child.stdin.destroyed) {
+        if (clear) child.stdin.write('0\n')
+        child.stdin.end()
+      }
+    } catch {
+      // The helper may already be gone.
+    }
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { }
+    }, 1500)
+    timer.unref?.()
+  }
+
+  /**
+   * Start the persistent badge helper, which holds the HICON alive for as long as
+   * the overlay is shown (see lib/badge.cs). Started lazily only when there is a
+   * count to show.
+   */
+  const ensureBadgeChild = () => {
+    if (!badgeEnabled()) return null
+    if (badgeChild && !badgeChild.killed) return badgeChild
+    try {
+      const child = spawn('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', BADGE_SCRIPT,
+      ], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+      badgeChild = child
+      badgeOutput = ''
+      child.stdout?.on('data', (chunk) => {
+        badgeOutput += chunk.toString('utf8')
+        let index
+        while ((index = badgeOutput.indexOf('\n')) >= 0) {
+          const line = badgeOutput.slice(0, index).trim()
+          badgeOutput = badgeOutput.slice(index + 1)
+          if (line && line !== 'ready') log(`badge ${line}`)
+        }
+      })
+      child.on('error', (error) => {
+        log(`badge-spawn-failed ${error instanceof Error ? error.message : String(error)}`)
+        if (badgeChild === child) badgeChild = null
+      })
+      child.on('exit', (code) => {
+        if (badgeChild === child) badgeChild = null
+        if (code !== 0 && code !== null) log(`badge-exit code=${code}`)
+      })
+      return child
+    } catch (error) {
+      log(`badge-spawn-failed ${error instanceof Error ? error.message : String(error)}`)
+      return null
+    }
+  }
+
+  const writeBadge = (child, count) => {
+    if (!child?.stdin || child.stdin.destroyed) return
+    try {
+      child.stdin.write(`${count}\n`)
+    } catch (error) {
+      log(`badge-write-failed ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  const setBadgeCount = (rawCount) => {
+    const value = Number(rawCount)
+    if (!Number.isFinite(value)) return
+    const clamped = Math.max(0, Math.min(9999, Math.trunc(value)))
+    const next = badgeEnabled() ? clamped : 0
+    const now = Date.now()
+    if (now - lastBadgeReportLog > 30_000) {
+      lastBadgeReportLog = now
+      log(`badge-report count=${next}`)
+    }
+    if (next === badgeCount) {
+      // Recover a helper that exited unexpectedly, on the page's next report.
+      if (next > 0 && badgeEnabled() && !badgeChild) {
+        const child = ensureBadgeChild()
+        if (child) writeBadge(child, next)
+      }
+      return
+    }
+    badgeCount = next
+    log(`badge count=${next}`)
+    if (next === 0) {
+      if (badgeChild) stopBadgeChild(true)
+      return
+    }
+    const child = ensureBadgeChild()
+    if (child) writeBadge(child, next)
+  }
+
   /** The two routes the click handler and the page talk to. */
   const registerJumpRoutes = () => {
     if (routesRegistered) return
@@ -515,6 +627,38 @@ export function apply(ctx, config) {
             }
             response.statusCode = 204
             response.end()
+          })
+          request.on('error', () => {
+            response.statusCode = 400
+            response.end()
+          })
+        },
+      }))
+
+      ctx.effect(() => server.register({
+        kind: 'exact',
+        path: BADGE_ROUTE,
+        handler: (request, response) => {
+          if (request.method !== 'POST') {
+            response.statusCode = 405
+            response.end('method not allowed')
+            return
+          }
+          let body = ''
+          request.on('data', (chunk) => {
+            body += chunk
+            if (body.length > 4096) request.destroy()
+          })
+          request.on('end', () => {
+            try {
+              const data = JSON.parse(body)
+              setBadgeCount(data?.count)
+              response.statusCode = 204
+              response.end()
+            } catch {
+              response.statusCode = 400
+              response.end('bad request')
+            }
           })
           request.on('error', () => {
             response.statusCode = 400
@@ -770,6 +914,8 @@ export function apply(ctx, config) {
     }
     sessions.clear()
     source.pending = null
+    badgeCount = 0
+    stopBadgeChild(true)
     // Leave no handler behind for a plugin that is no longer mounted: a stale
     // `dshnotify:` entry would run a script from a plugin the user disabled.
     if (process.platform === 'win32') {
