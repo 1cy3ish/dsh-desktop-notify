@@ -1,0 +1,21 @@
+- insert:
+    - id: desktop-notify
+      name: dsh-desktop-notify
+      config:
+        enabled: true
+        notifyCompleted: true
+        notifyError: true
+        notifyQuestion: true
+        notifyApproval: true
+        includeSnippet: true
+        snippetChars: 140
+        playSound: true
+        minTurnDurationMs: 0
+        longToast: false
+        jumpOnClick: true
+        actionLabel: 打开会话
+        quietWhenFocused: false
+        appName: DeepSeek Harness
+        appId: ''
+        debugLog: true
+

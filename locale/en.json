@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Desktop Notifications",
+    "description": "Raises a Windows notification when a turn finishes, the agent asks you a question, or a tool needs your approval — click it to open DeepSeek Harness on that very session."
+  }
+}

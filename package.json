@@ -1,0 +1,40 @@
+{
+  "name": "dsh-desktop-notify",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Desktop notifications for DeepSeek Harness: turn finished, question waiting, approval needed — click to open the session.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/transport.js",
+    "lib/toast.ps1",
+    "lib/onclick.vbs",
+    "lib/register-appid.ps1",
+    "lib/aumid.cs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.png",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    },
+    "manifestVersion": 1
+  }
+}
+
+
