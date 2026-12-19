@@ -26,7 +26,7 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 从 npm 安装（推荐）：
 
 ```powershell
-dsh plugin add @1cy3ish/dsh-desktop-notify@1.3.1
+dsh plugin add @1cy3ish/dsh-desktop-notify@1.3.2
 ```
 
 或在 DSH 插件页「添加插件」里填包名 `@1cy3ish/dsh-desktop-notify`。安装后插件页会出现「桌面通知」（行 `desktop-notify`），配置项见下表。
