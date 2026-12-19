@@ -985,8 +985,28 @@ export function apply(ctx, config) {
   }
 
   /**
-   * Hand a pending request to DSH's own in-app card: stop owning the decision,
-   * close our toast, and let the remaining waterfall listeners answer it.
+   * Start the in-app waterfall branch immediately so the DSH card and the toast
+   * appear together. Whichever side answers first settles the request.
+   */
+  const startInAppBranch = (pending) => {
+    if (!pending || pending.uiStarted) return
+    pending.uiStarted = true
+    let result
+    try {
+      result = pending.next()
+    } catch (error) {
+      settlePendingAction(pending, { kind: 'error', error })
+      return
+    }
+    Promise.resolve(result).then(
+      (value) => settlePendingAction(pending, { value }),
+      (error) => settlePendingAction(pending, { kind: 'error', error }),
+    )
+  }
+
+  /**
+   * Hand a pending request to DSH's own in-app card: close our toast and ensure
+   * the in-app waterfall branch is running.
    */
   const handoffPendingAction = (pending, reason) => {
     if (!pending || pending.settled || pending.handedOff) return
@@ -997,17 +1017,7 @@ export function apply(ctx, config) {
     }
     if (!pending.toastClosed) closePendingToast(pending)
     log(`action-handoff id=${pending.id} kind=${pending.kind} reason=${reason}`)
-    let result
-    try {
-      result = pending.next()
-    } catch (error) {
-      settlePendingAction(pending, { error })
-      return
-    }
-    Promise.resolve(result).then(
-      (value) => settlePendingAction(pending, { value }),
-      (error) => settlePendingAction(pending, { error }),
-    )
+    startInAppBranch(pending)
   }
 
   const handoffAllPendingActions = (reason) => {
@@ -1114,6 +1124,7 @@ export function apply(ctx, config) {
       createdAt: Date.now(),
       settled: false,
       handedOff: false,
+      uiStarted: false,
       toastClosed: false,
       timer: null,
       signalListener: null,
@@ -1155,6 +1166,9 @@ export function apply(ctx, config) {
     }
 
     if (!pending.settled) writeActionToast(pending)
+    // Race mode: show the DSH in-app card alongside the toast so both are
+    // always visible; whichever side answers first wins.
+    if (!pending.settled) startInAppBranch(pending)
     return promise
   }
 
