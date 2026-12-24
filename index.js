@@ -394,7 +394,7 @@ export function apply(ctx, config) {
    * the desktop app's `dsh://open` handler only focuses the window — it has no
    * session route — while the page owns `uiWorkspace.openSession`.
    */
-  const source = { pending: null }
+  const source = { pending: null, dismissals: [] }
   /** Last focus report from the page: { focused, at }. */
   const clientState = { focused: false, at: 0 }
   /** Pending approvals/questions currently owned (or handed off) by this plugin. */
@@ -767,7 +767,11 @@ export function apply(ctx, config) {
             response.statusCode = 200
             response.setHeader('content-type', 'application/json')
             response.setHeader('cache-control', 'no-store')
-            response.end(JSON.stringify(answer ?? {}))
+            const dismiss = source.dismissals
+            source.dismissals = []
+            const payload = { ...(answer ?? {}) }
+            if (dismiss.length > 0) payload.dismiss = dismiss
+            response.end(JSON.stringify(payload))
           } catch {
             response.statusCode = 500
             response.end('error')
@@ -1028,12 +1032,20 @@ export function apply(ctx, config) {
 
   const resolvePendingAction = (pending, choice) => {
     if (!pending || pending.settled || pending.handedOff) return false
+    /** Tell the page to settle the in-app card this toast replaced, so both
+     *  surfaces agree: the card must not stay behind as a stale approval. */
+    const dismissInApp = (kind, outcome) => {
+      source.dismissals.push({ sessionId: pending.sessionId, kind, outcome })
+      if (source.dismissals.length > 50) source.dismissals.shift()
+    }
     if (pending.kind === 'approval') {
       if (choice === 'allow') {
+        dismissInApp('approval', 'allowed-once')
         settlePendingAction(pending, { value: 'allowed-once' })
         return true
       }
       if (choice === 'deny') {
+        dismissInApp('approval', 'rejected')
         settlePendingAction(pending, { value: 'rejected' })
         return true
       }
@@ -1042,11 +1054,11 @@ export function apply(ctx, config) {
     if (pending.kind === 'question' && choice.startsWith('opt')) {
       const index = Number(choice.slice(3))
       if (!Number.isInteger(index) || index < 0 || index >= pending.optionLabels.length) return false
-      settlePendingAction(pending, {
-        value: {
-          answers: [{ id: pending.questionId, selected: [pending.optionLabels[index]] }],
-        },
-      })
+      const answer = {
+        answers: [{ id: pending.questionId, selected: [pending.optionLabels[index]] }],
+      }
+      dismissInApp('question', answer)
+      settlePendingAction(pending, { value: answer })
       return true
     }
     return false

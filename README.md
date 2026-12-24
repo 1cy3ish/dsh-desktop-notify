@@ -26,7 +26,7 @@ A desktop notification plugin for [DeepSeek Harness](https://github.com/deepseek
 从 npm 安装（推荐）：
 
 ```powershell
-dsh plugin add @1cy3ish/dsh-desktop-notify@1.3.2
+dsh plugin add @1cy3ish/dsh-desktop-notify@1.3.3
 ```
 
 或在 DSH 插件页「添加插件」里填包名 `@1cy3ish/dsh-desktop-notify`。安装后插件页会出现「桌面通知」（行 `desktop-notify`），配置项见下表。
@@ -121,7 +121,7 @@ dsh plugin add @1cy3ish/dsh-desktop-notify@1.3.2
 
 - **Windows**：`lib/toast.ps1` 用 WinRT `ToastNotificationManager` 发原生 toast，带应用图标、停留在操作中心里；可操作通知通过环境变量里的 base64 JSON 传入多个按钮，`lib/dismiss-toast.ps1` 按 Tag/Group 关闭通知。首次发送时会往
   `HKCU\Software\Classes\AppUserModelId\DeepSeek.Harness.Notify` 写入 `DisplayName` / `IconUri`，让通知显示成「DeepSeek Harness」而不是「Windows PowerShell」。
-  `lib/register-appid.ps1` 再往开始菜单放一个 `DeepSeek Harness Notify.lnk`（AUMID 写入 `lib/aumid.cs` 的 IPropertyStore）：**没有这个快捷方式，Windows 会正常显示通知但丢弃点击**。它不会碰桌面端自己的 `DeepSeek Harness.lnk`。
+  `lib/register-appid.ps1` 再往开始菜单放一个 `DeepSeek Harness Notify.lnk`（AUMID 写入 `lib/aumid.cs` 的 IPropertyStore）：**没有这个快捷方式，Windows 会正常显示通知但丢弃点击**。它不会碰桌面端自己的 `DeepSeek Harness.lnk`。快捷方式的目标是 `explorer.exe dsh://open`，不使用隐藏窗口的 PowerShell，避免被火绒等杀软误报成 LNK 木马。
 - **macOS**：`osascript -e 'display notification …'`。
 - **Linux**：`notify-send`。
 

@@ -44,6 +44,31 @@ window.__ModuleLoader__.load({
             if (answer && typeof answer.sessionId === 'string' && answer.sessionId !== '') {
               ctx.uiWorkspace.openSession(answer.sessionId)
             }
+            // A toast button answered a request that also has an in-app card.
+            // Settle the card with the same outcome so it does not linger as if
+            // the click had done nothing.
+            if (answer && Array.isArray(answer.dismiss)) {
+              let pendingMap
+              try {
+                pendingMap = ctx.uiSession?.pendingInteractions?.getSnapshot?.()
+              } catch {
+                pendingMap = undefined
+              }
+              if (pendingMap && typeof pendingMap.get === 'function') {
+                for (const item of answer.dismiss) {
+                  if (!item || typeof item.sessionId !== 'string') continue
+                  const card = pendingMap.get(item.sessionId)
+                  if (!card || typeof card.answer !== 'function') continue
+                  if (item.kind === 'approval' && card.kind !== 'approval') continue
+                  if (item.kind === 'question' && card.kind !== 'question' && card.kind !== 'plan-review') continue
+                  try {
+                    void Promise.resolve(card.answer(item.outcome)).catch(() => {})
+                  } catch {
+                    // The card may have been settled in the app already.
+                  }
+                }
+              }
+            }
           } catch {
             // The host may be restarting; the next tick tries again.
           } finally {
