@@ -27,7 +27,7 @@ Sub Trace(message)
     On Error Resume Next
     Dim log
     Set log = fso.OpenTextFile(tracePath, 8, True)
-    log.WriteLine Now & " " & message
+    log.WriteLine Now & "." & Right("000" & CStr(Int((Timer - Int(Timer)) * 1000)), 3) & " " & message
     log.Close
     On Error GoTo 0
 End Sub

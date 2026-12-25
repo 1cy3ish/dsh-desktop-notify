@@ -41,7 +41,7 @@ dsh plugin add @1cy3ish/dsh-desktop-notify@1.3.3
 
 1. 通知按钮是 `<action activationType="protocol" arguments="dshnotify:jump?session=<id>">`。**协议 URI 必须放在 `arguments`**：写成 `launch` 会让 Windows 判定整张卡片非法，退化成一张只有「新通知」三个字的占位卡（踩过，见下）。
 2. 本插件在 `HKCU\Software\Classes\dshnotify` 注册处理器，指向 `lib/onclick.vbs`。脚本把 session id 连同本次进程的 token POST 回宿主（`/dsh-desktop-notify/jump`），再 `dsh://open` 把窗口拉到前台。
-3. 页面里的 Client 半边（`client.js`）在窗口获得焦点时、以及每 2.5 秒可见时轮询 `/dsh-desktop-notify/pending`，拿到待跳转的 session 就调用 `uiWorkspace.openSession(...)`——和你在左侧会话列表里点一下是同一个调用。
+3. 页面里的 Client 半边（`client.js`）在窗口获得焦点时、以及每 300 毫秒（包括窗口被遮挡时）轮询 `/dsh-desktop-notify/pending`，拿到待跳转的 session 就调用 `uiWorkspace.openSession(...)`——和你在左侧会话列表里点一下是同一个调用。通知按钮的「允许/拒绝/选项」也走同一个轮询把对应结果同步到应用内卡片。
 
 处理器用 **VBScript + wscript.exe** 而不是 PowerShell：wscript 是 GUI 子系统进程，**不会闪黑框**；PowerShell 即使加了 `-WindowStyle Hidden`，控制台窗口也会先出现再隐藏。
 

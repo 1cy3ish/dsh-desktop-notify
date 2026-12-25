@@ -15,8 +15,9 @@
 //     pending question/approval (the sidebar's own unread signal) and posts that
 //     number to the host, which draws it on the Windows taskbar icon.
 //
-// It renders nothing. The poll is 2.5s and the beacon 10s, both only while the page
-// is visible, so an idle window does two tiny requests a second apart at worst.
+// It renders nothing. The pending poll is 300ms so a toast click (jump, approval,
+// question answer) is applied immediately; the beacon is 10s. Both keep running
+// while the window is occluded so a background click still settles its in-app card.
 
 window.__ModuleLoader__.load({
   id: '@1cy3ish/dsh-desktop-notify',
@@ -164,15 +165,19 @@ window.__ModuleLoader__.load({
         window.addEventListener('blur', onBlur)
         document.addEventListener('visibilitychange', onVisible)
         jumpTimer = setInterval(() => {
-          if (document.visibilityState === 'visible') void take()
-        }, 2500)
+          // Poll even when the window is covered/occluded: Chromium reports
+          // visibilityState 'hidden' for a fully occluded window, and a toast
+          // click must still settle its in-app card / jump without waiting for
+          // the user to bring the window forward first.
+          void take()
+        }, 300)
         beaconTimer = setInterval(() => {
           report()
           // Badge resumes in the background too: the count must update when a
           // session finishes while the window is hidden, and a forced resend heals
           // a helper that exited.
           sendBadge(true)
-          if (document.visibilityState === 'visible') void take()
+          void take()
         }, 10_000)
 
         let offStatus = () => {}
